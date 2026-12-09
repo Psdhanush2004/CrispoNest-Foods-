@@ -28,6 +28,10 @@
       font-size: 16px;
       cursor: pointer;
     }
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
     #status {
       margin-top: 20px;
       overflow-wrap: anywhere;
@@ -46,47 +50,168 @@
   </div>
 
   <script>
+    const META_APP_ID = "2183636739034504";
+    const CONFIG_ID = "1385722863122913";
+
+    const SUPABASE_FUNCTION =
+      "https://vmwrnuoseaefevsezist.supabase.co/functions/v1/meta-whatsapp-exchange";
+
+    // Replace this with your Supabase PUBLISHABLE key.
+    // Never use the service-role key or a secret key here.
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_UPtx7gi3eE8iZdOqjbEwPw_PfwWLR3k";
+
+    let authorizationCode = null;
+    let signupWabaId = null;
+    let isSending = false;
+
+    const statusElement = document.getElementById("status");
+    const connectButton = document.getElementById("connectBtn");
+
+    function setStatus(message) {
+      statusElement.textContent = message;
+    }
+
     window.fbAsyncInit = function () {
       FB.init({
-        appId: '2183636739034504',
+        appId: META_APP_ID,
         cookie: true,
         xfbml: false,
-        version: 'v23.0'
+        version: "v26.0"
       });
     };
 
     (function (d, s, id) {
-      var js, fjs = d.getElementsByTagName(s)[0];
+      let js;
+      const firstScript = d.getElementsByTagName(s)[0];
+
       if (d.getElementById(id)) return;
+
       js = d.createElement(s);
       js.id = id;
-      js.src = 'https://connect.facebook.net/en_US/sdk.js';
-      fjs.parentNode.insertBefore(js, fjs);
-    }(document, 'script', 'facebook-jssdk'));
+      js.src = "https://connect.facebook.net/en_US/sdk.js";
+      firstScript.parentNode.insertBefore(js, firstScript);
+    })(document, "script", "facebook-jssdk");
+
+    // Meta sends signup completion information through this message.
+    window.addEventListener("message", function (event) {
+      const trustedHost =
+        event.origin === "https://www.facebook.com" ||
+        event.origin === "https://web.facebook.com" ||
+        event.origin === "https://facebook.com";
+
+      if (!trustedHost) return;
+
+      let data;
+
+      try {
+        data = typeof event.data === "string"
+          ? JSON.parse(event.data)
+          : event.data;
+      } catch {
+        return;
+      }
+
+      if (!data || data.type !== "WA_EMBEDDED_SIGNUP") return;
+
+      if (
+        data.event === "FINISH" ||
+        data.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING"
+      ) {
+        signupWabaId = data.data?.waba_id || null;
+
+        if (!signupWabaId) {
+          setStatus("Meta completed the flow but did not return a WABA ID. Please contact support.");
+          return;
+        }
+
+        setStatus("WhatsApp signup completed. Verifying securely...");
+
+        sendConnectionIfReady();
+      } else if (data.event === "CANCEL") {
+        setStatus("WhatsApp connection was cancelled. You can try again.");
+      } else if (data.event === "ERROR") {
+        setStatus("Meta reported an error: " +
+          (data.data?.error_message || "Please try again."));
+      }
+    });
 
     function connectWhatsApp() {
-      document.getElementById('status').textContent =
-        'Opening Meta connection...';
+      if (!window.FB) {
+        setStatus("Meta login is still loading. Please wait a moment and try again.");
+        return;
+      }
+
+      authorizationCode = null;
+      signupWabaId = null;
+      isSending = false;
+
+      connectButton.disabled = true;
+      setStatus("Opening Meta WhatsApp connection...");
 
       FB.login(function (response) {
-        if (response.authResponse && response.authResponse.code) {
-          document.getElementById('status').textContent =
-            'Authorization received. Secure server connection is the next step.';
-          console.log('Authorization code received.');
+        const code = response.authResponse?.code;
+
+        if (code) {
+          authorizationCode = code;
+          setStatus("Authorization received. Waiting for signup confirmation...");
+          sendConnectionIfReady();
         } else {
-          document.getElementById('status').textContent =
-            'Connection was cancelled or not completed. Please try again.';
+          connectButton.disabled = false;
+          setStatus("Authorization was cancelled or not completed. Please try again.");
         }
       }, {
-        config_id: '1385722863122913',
-        response_type: 'code',
+        config_id: CONFIG_ID,
+        response_type: "code",
         override_default_response_type: true,
         extras: {
           setup: {},
-          featureType: 'whatsapp_business_app_onboarding',
-          sessionInfoVersion: '3'
+          featureType: "whatsapp_business_app_onboarding"
         }
       });
+    }
+
+    async function sendConnectionIfReady() {
+      if (!authorizationCode || !signupWabaId || isSending) return;
+
+      if (
+        SUPABASE_PUBLISHABLE_KEY ===
+        "PASTE_YOUR_SB_PUBLISHABLE_KEY_HERE"
+      ) {
+        connectButton.disabled = false;
+        setStatus("Please configure the Supabase publishable key first.");
+        return;
+      }
+
+      isSending = true;
+      setStatus("Verifying your WhatsApp account with Supabase...");
+
+      try {
+        const response = await fetch(SUPABASE_FUNCTION, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": SUPABASE_PUBLISHABLE_KEY,
+            "Authorization": "Bearer " + SUPABASE_PUBLISHABLE_KEY
+          },
+          body: JSON.stringify({
+            code: authorizationCode,
+            waba_id: signupWabaId
+          })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(result.error || "Connection verification failed.");
+        }
+
+        setStatus("WhatsApp authorization verified and saved successfully.");
+      } catch (error) {
+        console.error("WhatsApp connection error:", error);
+        setStatus("Connection failed: " + error.message);
+        connectButton.disabled = false;
+        isSending = false;
+      }
     }
   </script>
 </body>
